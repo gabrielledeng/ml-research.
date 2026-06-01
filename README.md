@@ -39,7 +39,7 @@ usually shows little to no edge; beating the baseline is the bar.
 ### Notes / deferred
 - GARCH volatility is omitted from features (fitting a model per bar is too expensive); cheap
   `realized_vol` + `atr` stand in. Add GARCH later if it proves worth the cost.
-- News sentiment **is** a feature (`news_sentiment`): per bar, articles from `news_sentiment` are
-  aggregated `prob_pos - prob_neg` over a trailing 24h window with 12h exp recency decay, using
-  only articles published at or before the bar (no look-ahead); 0.0 when there's no news in window.
+- News sentiment was trialled as a per-bar feature and **dropped** — a walk-forward ablation showed
+  zero out-of-sample edge (lowest feature importance), because news coverage is too sparse: most
+  bars have no article in the window, so the feature is ~0. Revisit if news volume grows a lot.
 - Phase 3 (QLoRA fine-tuning) will land in this repo later.

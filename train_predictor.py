@@ -25,6 +25,47 @@ def majority_class_baseline(y_test):
     return np.full(len(y_test), majority)
 
 
+def _new_model():
+    """Fresh XGBoost classifier with the fixed hyperparameters used everywhere here."""
+    return XGBClassifier(
+        max_depth=5, learning_rate=0.1, n_estimators=100, random_state=42, verbosity=0,
+    )
+
+
+def walk_forward(df, X_cols, log_folds=False):
+    """Walk-forward eval for the given feature set; returns a per-fold results DataFrame.
+
+    A fresh model is trained per fold on the expanding train window and scored on the
+    next chunk, so this never leaks future bars into a fold's training data.
+    """
+    results = []
+    for fold, (train_df, test_df) in enumerate(get_train_test_split(df, N_FOLDS), start=1):
+        X_train, y_train = train_df[X_cols].fillna(0.0).values, train_df["next_direction"].values
+        X_test, y_test = test_df[X_cols].fillna(0.0).values, test_df["next_direction"].values
+
+        model = _new_model()
+        model.fit(X_train, y_train, verbose=False)
+        y_pred = model.predict(X_test)
+
+        results.append({
+            "fold": fold,
+            "accuracy": accuracy_score(y_test, y_pred),
+            "precision": precision_score(y_test, y_pred, zero_division=0),
+            "recall": recall_score(y_test, y_pred, zero_division=0),
+            "f1": f1_score(y_test, y_pred, zero_division=0),
+            "baseline_accuracy": accuracy_score(y_test, majority_class_baseline(y_test)),
+            "samples": len(y_test),
+        })
+        if log_folds:
+            r = results[-1]
+            logger.info(
+                "Fold %d: train=%d test=%d | acc=%.3f prec=%.3f rec=%.3f f1=%.3f | baseline=%.3f",
+                fold, len(train_df), len(test_df),
+                r["accuracy"], r["precision"], r["recall"], r["f1"], r["baseline_accuracy"],
+            )
+    return pd.DataFrame(results)
+
+
 def train_and_evaluate(symbols=None):
     """Train walk-forward XGBoost model; log results. `symbols` limits the universe."""
     logger.info("Building feature matrix...")
@@ -36,88 +77,31 @@ def train_and_evaluate(symbols=None):
 
     logger.info("Loaded %d feature vectors across %d symbols.", len(df), df["symbol"].nunique())
 
-    # Feature columns
-    feature_cols = ["rsi", "macd", "range_pos", "realized_vol", "atr", "returns", "news_sentiment"]
+    feature_cols = ["rsi", "macd", "range_pos", "realized_vol", "atr", "returns"]
     X_cols = [c for c in feature_cols if c in df.columns]
 
-    all_results = []
-    fold_models = []
+    # Walk-forward with the full feature set.
+    full = walk_forward(df, X_cols, log_folds=True)
+    logger.info("\n" + "=" * 60)
+    logger.info("Walk-forward (%d folds):", len(full))
+    logger.info(full.to_string(index=False))
+    logger.info("Avg accuracy: %.3f (baseline %.3f) | Avg F1: %.3f",
+                full["accuracy"].mean(), full["baseline_accuracy"].mean(), full["f1"].mean())
 
-    for fold, (train_df, test_df) in enumerate(get_train_test_split(df, N_FOLDS), start=1):
-        logger.info("Fold %d: train=%d, test=%d", fold, len(train_df), len(test_df))
-
-        X_train = train_df[X_cols].fillna(0.0).values
-        y_train = train_df["next_direction"].values
-
-        X_test = test_df[X_cols].fillna(0.0).values
-        y_test = test_df["next_direction"].values
-
-        # Train XGBoost
-        model = XGBClassifier(
-            max_depth=5,
-            learning_rate=0.1,
-            n_estimators=100,
-            random_state=42,
-            verbosity=0,
-        )
-        model.fit(X_train, y_train, verbose=False)
-        fold_models.append(model)
-
-        # Evaluate
-        y_pred = model.predict(X_test)
-        y_pred_base = majority_class_baseline(y_test)
-
-        acc = accuracy_score(y_test, y_pred)
-        prec = precision_score(y_test, y_pred, zero_division=0)
-        rec = recall_score(y_test, y_pred, zero_division=0)
-        f1 = f1_score(y_test, y_pred, zero_division=0)
-
-        acc_base = accuracy_score(y_test, y_pred_base)
-
-        fold_result = {
-            "fold": fold,
-            "accuracy": acc,
-            "precision": prec,
-            "recall": rec,
-            "f1": f1,
-            "baseline_accuracy": acc_base,
-            "samples": len(y_test),
-        }
-        all_results.append(fold_result)
-
-        logger.info(
-            "  XGBoost: acc=%.3f, prec=%.3f, rec=%.3f, f1=%.3f | Baseline: acc=%.3f",
-            acc, prec, rec, f1, acc_base,
-        )
-
-    # Retrain on full data for final artifact
+    # Final model on full data for the artifact, plus feature importances.
     logger.info("Training final model on full dataset...")
-    X_full = df[X_cols].fillna(0.0).values
-    y_full = df["next_direction"].values
-    final_model = XGBClassifier(
-        max_depth=5,
-        learning_rate=0.1,
-        n_estimators=100,
-        random_state=42,
-        verbosity=0,
-    )
-    final_model.fit(X_full, y_full, verbose=False)
+    final_model = _new_model()
+    final_model.fit(df[X_cols].fillna(0.0).values, df["next_direction"].values, verbose=False)
 
-    # Save model
+    importances = sorted(zip(X_cols, final_model.feature_importances_), key=lambda t: t[1], reverse=True)
+    logger.info("Feature importances: %s", ", ".join(f"{name}={imp:.3f}" for name, imp in importances))
+
     os.makedirs(ARTIFACT_DIR, exist_ok=True)
     model_path = os.path.join(ARTIFACT_DIR, "predictor.pkl")
     with open(model_path, "wb") as f:
         pickle.dump({"model": final_model, "features": X_cols}, f)
     logger.info("Model saved to %s", model_path)
-
-    # Log summary
-    logger.info("\n" + "="*60)
-    logger.info("Walk-Forward Results (5 folds):")
-    results_df = pd.DataFrame(all_results)
-    logger.info(results_df.to_string(index=False))
-    logger.info("Average accuracy: %.3f (baseline: %.3f)", results_df["accuracy"].mean(), results_df["baseline_accuracy"].mean())
-    logger.info("Average F1: %.3f", results_df["f1"].mean())
-    logger.info("="*60)
+    logger.info("=" * 60)
 
     return final_model, X_cols
 

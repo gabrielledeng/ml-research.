@@ -3,32 +3,11 @@
 Builds a feature matrix with strict no-look-ahead semantics: at each bar t,
 features use only data up to bar t; labels are next-bar returns (bar t+1).
 """
-import numpy as np
 import pandas as pd
 
-from config import FEATURE_WINDOW, NEWS_DECAY_TAU_HOURS, NEWS_WINDOW_HOURS
-from db import fetch_news_sentiment, fetch_ohlc
+from config import FEATURE_WINDOW
+from db import fetch_ohlc
 from indicators import atr, macd_hist, range_position, realized_vol, rsi
-
-
-def _news_sentiment_at(news_ts, news_scores, bar_ts) -> float:
-    """Recency-weighted news score for one bar, using only articles published at
-    or before the bar (no look-ahead). Exp decay (τ) over a trailing window, same
-    shape as the pipeline's aggregate_sentiment. 0.0 = neutral / no news in window.
-
-    `news_ts`/`bar_ts` are numpy datetime64; age is computed unit-safe via timedelta64.
-    """
-    if news_ts.size == 0:
-        return 0.0
-    age_h = (bar_ts - news_ts) / np.timedelta64(1, "h")
-    mask = (age_h >= 0) & (age_h <= NEWS_WINDOW_HOURS)
-    if not mask.any():
-        return 0.0
-    w = np.exp(-age_h[mask] / NEWS_DECAY_TAU_HOURS)
-    den = w.sum()
-    if den == 0.0:
-        return 0.0
-    return float(np.clip((w * news_scores[mask]).sum() / den, -1.0, 1.0))
 
 
 def build_feature_matrix(pool=None, symbols=None) -> pd.DataFrame:
@@ -40,14 +19,12 @@ def build_feature_matrix(pool=None, symbols=None) -> pd.DataFrame:
 
     Returns:
         DataFrame with columns: symbol, timestamp, close, rsi, macd, range_pos,
-        realized_vol, atr, returns, news_sentiment, next_direction, next_return.
+        realized_vol, atr, returns, next_direction, next_return.
     """
     df = fetch_ohlc(symbols=symbols)
 
     if df.empty:
         return pd.DataFrame()
-
-    news = fetch_news_sentiment(symbols=symbols)
 
     rows = []
 
@@ -56,14 +33,6 @@ def build_feature_matrix(pool=None, symbols=None) -> pd.DataFrame:
 
         closes = sym_df["close"].tolist()
         bars = sym_df[["high", "low", "close"]].to_dict("records")
-        bar_ts = pd.to_datetime(sym_df["timestamp"], utc=True).dt.tz_convert(None).values
-
-        sym_news = news[news["symbol"] == symbol] if not news.empty else news
-        news_ts = (
-            pd.to_datetime(sym_news["ts"], utc=True).dt.tz_convert(None).values
-            if not sym_news.empty else np.empty(0, dtype="datetime64[ns]")
-        )
-        news_scores = sym_news["score"].to_numpy(dtype=float) if not sym_news.empty else np.empty(0)
 
         # Process each bar starting from FEATURE_WINDOW, ending before the last bar
         # (need at least one future bar for the label)
@@ -81,7 +50,6 @@ def build_feature_matrix(pool=None, symbols=None) -> pd.DataFrame:
                 "range_pos": range_position(hist_closes),
                 "realized_vol": realized_vol(hist_closes),
                 "atr": atr(hist_bars),
-                "news_sentiment": _news_sentiment_at(news_ts, news_scores, bar_ts[i]),
             }
 
             # Raw returns at bar i (log return from i-1 to i)

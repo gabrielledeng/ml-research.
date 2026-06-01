@@ -6,7 +6,6 @@ for the price prediction model.
 import logging
 
 import numpy as np
-from arch import arch_model
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +65,8 @@ def garch_vol(closes: list[float]) -> float:
     """Next-bar conditional σ from GARCH(1,1) on log returns."""
     if len(closes) < _MIN_BARS_GARCH:
         return 0.0
+    from arch import arch_model  # lazy: only the GARCH path needs the heavy arch/scipy stack
+
     arr = np.asarray(closes, dtype=float)
     if np.any(arr <= 0):
         return 0.0
