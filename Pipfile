@@ -6,6 +6,18 @@ name = "pypi"
 [dev-packages]
 pytest = "*"
 
+# Phase 3 QLoRA training stack — heavy + GPU-only, kept out of the default install.
+#   pipenv install --categories finetune
+# Needs a CUDA GPU; unsloth pulls in a matching CUDA torch build.
+[finetune]
+unsloth = "*"
+trl = "*"
+peft = "*"
+bitsandbytes = "*"
+transformers = "*"
+datasets = "*"
+accelerate = "*"
+
 [packages]
 numpy = "*"
 pandas = "*"

@@ -42,4 +42,40 @@ usually shows little to no edge; beating the baseline is the bar.
 - News sentiment was trialled as a per-bar feature and **dropped** — a walk-forward ablation showed
   zero out-of-sample edge (lowest feature importance), because news coverage is too sparse: most
   bars have no article in the window, so the feature is ~0. Revisit if news volume grows a lot.
-- Phase 3 (QLoRA fine-tuning) will land in this repo later.
+
+## Phase 3 — QLoRA distillation of Claude → a local model
+Teach a small local model to reproduce the pipeline's **Claude-quality** recommendations for
+free, so the `/api/recommend_local` Ollama path stops trading quality for cost. This is
+**distillation, not forecasting** — the LLM's job is the qualitative strategy write-up;
+next-bar direction stays the classical-ML problem of Phase 2.
+
+```
+dataset.py    # Claude `signals` rows -> chat examples (system + bars prompt ported from
+              #   the pipeline's recommend path, so the student trains on what it serves)
+finetune.py   # QLoRA (unsloth + trl) on a 4-bit base -> LoRA adapter -> GGUF + Modelfile
+```
+
+### Run
+```bash
+pipenv install --categories finetune     # heavy GPU stack, once (CUDA required)
+pipenv run python dataset.py             # -> artifacts/distill.jsonl  (whole universe)
+pipenv run python dataset.py AAPL MSFT   # specific symbols
+pipenv run python finetune.py            # train adapter + export GGUF/Modelfile
+```
+
+Then serve it back through the pipeline:
+```bash
+ollama create ib-recommender -f artifacts/gguf/Modelfile
+# in python-project: LLM_PROVIDER=ollama OLLAMA_MODEL=ib-recommender python app.py
+```
+
+### Notes
+- **Teacher data must exist first.** The dataset reads `signals` rows where `model LIKE 'claude%'`;
+  if you've only run the local path, there's nothing to distill — run the paid recommender first.
+- Trained on the bars-only `SYSTEM_PROMPT` that produced the teacher outputs. The live
+  `recommend_local` adds sentiment + prior recs to its prompt; aligning those formats (or
+  distilling on the richer RAG prompt) is a worthwhile follow-up.
+- 4-bit 8B base + rank-16 LoRA fits an 8GB GPU. unsloth/trl APIs churn; the SFT call may need
+  a one-line tweak across versions.
+- **Treat results skeptically** — a distilled 8B won't match Claude; judge it on whether the
+  free output is good enough to act on.
