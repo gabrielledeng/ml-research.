@@ -58,3 +58,12 @@ def test_examples_from_rows_skips_short_and_empty():
     examples = examples_from_rows(rows)
     assert len(examples) == 1
     assert examples[0]["messages"][2]["content"] == GOOD_REC
+
+
+def test_examples_from_rows_skips_malformed_ohlc_context():
+    rows = [
+        _row(),                              # kept
+        _row(bars={"oops": 1}),              # dict, not a bar list -> skip
+        _row(bars=[]),                       # empty -> skip
+    ]
+    assert len(examples_from_rows(rows)) == 1

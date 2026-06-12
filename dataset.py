@@ -28,9 +28,19 @@ invalidation); confidence (low/medium/high + one-sentence justification).
 Under 200 words. Don't restate raw numbers."""
 
 
+def _as_bars(ohlc_context):
+    """Normalize a stored ohlc_context into a non-empty list of {t,o,h,l,c,v} bars.
+
+    psycopg2 hands jsonb back already-parsed (list) but may also return a JSON string;
+    returns None for anything that isn't a usable bar list so callers can skip bad rows.
+    """
+    bars = json.loads(ohlc_context) if isinstance(ohlc_context, str) else ohlc_context
+    return bars if isinstance(bars, list) and bars else None
+
+
 def _format_bars(ohlc_context) -> str:
     """Render stored {t,o,h,l,c,v} bars as the CSV block the pipeline feeds the model."""
-    bars = ohlc_context if isinstance(ohlc_context, list) else json.loads(ohlc_context)
+    bars = _as_bars(ohlc_context)
     lines = ["timestamp,open,high,low,close,volume"]
     for b in bars:
         lines.append(f"{b['t']},{b['o']},{b['h']},{b['l']},{b['c']},{b['v']}")
@@ -39,7 +49,7 @@ def _format_bars(ohlc_context) -> str:
 
 def build_user_prompt(symbol: str, ohlc_context) -> str:
     """Mirror recommender._build_user_prompt, sourced from the stored OHLC context."""
-    bars = ohlc_context if isinstance(ohlc_context, list) else json.loads(ohlc_context)
+    bars = _as_bars(ohlc_context)
     first, last = bars[0]["t"][:10], bars[-1]["t"][:10]
     return (
         f"Symbol: {symbol}\n"
@@ -65,6 +75,8 @@ def examples_from_rows(rows) -> list[dict]:
     for row in rows:
         if len((row["recommendation"] or "").strip()) < MIN_RECOMMENDATION_CHARS:
             continue
+        if _as_bars(row["ohlc_context"]) is None:
+            continue                         # malformed/empty OHLC context — skip
         examples.append(to_chat_example(row))
     return examples
 
